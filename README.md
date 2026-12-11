@@ -2,6 +2,21 @@
 
 Read local application settings with typed getters, defaults and inclusive integer bounds. This pure Tigr module covers scalar settings for consumers migrating from Python's Pydantic Settings.
 
+## Capabilities
+
+Install `tigr-settings` with `daomai install tigr-settings` and import `settings`. There are no external module dependencies. Release verification covers Windows x64 and Linux x64.
+
+| Task | Public API | Source |
+| --- | --- | --- |
+| Parse a local settings file and report the first invalid or duplicate assignment | `parse_settings`, `Settings.error_line` | `settings.tg` |
+| Read strings, booleans or bounded decimal integers with caller-selected defaults | `Settings.text`, `Settings.boolean`, `Settings.integer` | `settings.tg` |
+| Merge defaults and overrides in deterministic precedence order | `merge_settings`, `parse_settings_layers` | `settings.tg` |
+| Check required settings and validate typed scalar values | `validate_required`, `validate_text`, `validate_boolean`, `validate_integer` | `settings.tg` |
+
+The caller supplies text in `KEY=VALUE` format. Booleans use lowercase `true` and `false`. The public API covers scalar settings and explicit layers.
+
+## Install and example
+
 ```sh
 daomai install tigr-settings
 ```
