@@ -1,0 +1,159 @@
+import sys
+from settings import Settings, parse_settings, parse_settings_layers, parse_settings_env, merge_settings, SettingsSchema
+
+
+def main() -> int:
+    # A. Nested dot-separator access via text()
+    cfg: Settings = parse_settings("database.host=localhost\ndatabase.port=5432\nserver.workers=4\n")
+    if cfg.error_line != 0:
+        return 1
+    if cfg.text("database.host", "") != "localhost":
+        return 2
+    if cfg.text("database.port", "") != "5432":
+        return 3
+    if cfg.text("server.workers", "") != "4":
+        return 4
+
+    # A. section() returns a subset with the prefix stripped
+    db: Settings = cfg.section("database")
+    if db.error_line != 0:
+        return 5
+    if db.text("host", "") != "localhost":
+        return 6
+    if db.text("port", "") != "5432":
+        return 7
+    # server.workers must not appear in the database section
+    if db.text("workers", "absent") != "absent":
+        return 8
+
+    # section() on a Settings with an error propagates the error
+    bad: Settings = parse_settings("invalid key=x\n")
+    bad_sec: Settings = bad.section("any")
+    if bad_sec.error_line == 0:
+        return 9
+
+    # B. List/array values with KEY[] syntax
+    list_cfg: Settings = parse_settings("allowed_ips[]=192.168.1.1\nallowed_ips[]=192.168.1.2\nallowed_ips[]=10.0.0.1\n")
+    if list_cfg.error_line != 0:
+        return 10
+    ips: list[str] = list_cfg.get_list("allowed_ips")
+    if len(ips) != 3:
+        return 11
+    if ips[0] != "192.168.1.1" or ips[1] != "192.168.1.2" or ips[2] != "10.0.0.1":
+        return 12
+    # get_list on absent key returns empty list
+    if len(list_cfg.get_list("missing")) != 0:
+        return 13
+
+    # B. Mixing scalar and list keys is allowed
+    mixed: Settings = parse_settings("name=app\ntags[]=alpha\ntags[]=beta\n")
+    if mixed.error_line != 0:
+        return 14
+    if mixed.text("name", "") != "app":
+        return 15
+    tags: list[str] = mixed.get_list("tags")
+    if len(tags) != 2 or tags[0] != "alpha" or tags[1] != "beta":
+        return 16
+
+    # B. Using KEY as a scalar and KEY[] is a parse error
+    conflict: Settings = parse_settings("x=1\nx[]=2\n")
+    if conflict.error_line == 0:
+        return 17
+
+    # B. Using KEY[] and then KEY as scalar is also a parse error
+    conflict2: Settings = parse_settings("x[]=1\nx=2\n")
+    if conflict2.error_line == 0:
+        return 18
+
+    # B. merge_settings merges list_values too
+    base: Settings = parse_settings("tags[]=v1\ntags[]=v2\n")
+    overlay: Settings = parse_settings("tags[]=v3\n")
+    merged: Settings = merge_settings(base, overlay)
+    merged_tags: list[str] = merged.get_list("tags")
+    # overlay replaces the list entirely
+    if len(merged_tags) != 1 or merged_tags[0] != "v3":
+        return 19
+
+    # C. Schema validation — all required keys present and valid
+    schema: SettingsSchema = SettingsSchema()
+    schema.require("database.host", "text")
+    schema.require("database.port", "integer", 1, 65535)
+    schema.optional("server.workers", "integer", "4", 1, 64)
+    valid_cfg: Settings = parse_settings("database.host=myhost\ndatabase.port=5432\nserver.workers=4\n")
+    errors: list[str] = schema.validate(valid_cfg)
+    if len(errors) != 0:
+        return 20
+
+    # C. Schema validation — optional key absent is not an error
+    no_workers: Settings = parse_settings("database.host=myhost\ndatabase.port=5432\n")
+    errors2: list[str] = schema.validate(no_workers)
+    if len(errors2) != 0:
+        return 21
+
+    # C. Schema validation — missing required key
+    missing_host: Settings = parse_settings("database.port=5432\n")
+    errors3: list[str] = schema.validate(missing_host)
+    if len(errors3) != 1:
+        return 22
+
+    # C. Schema validation — integer out of range
+    bad_port: Settings = parse_settings("database.host=myhost\ndatabase.port=99999\n")
+    errors4: list[str] = schema.validate(bad_port)
+    if len(errors4) != 1:
+        return 23
+
+    # C. Schema validation — invalid integer format
+    bad_int: Settings = parse_settings("database.host=myhost\ndatabase.port=notanumber\n")
+    errors5: list[str] = schema.validate(bad_int)
+    if len(errors5) != 1:
+        return 24
+
+    # C. Schema validation — parse error in settings propagates
+    parse_error: Settings = parse_settings("bad key=x\n")
+    errors6: list[str] = schema.validate(parse_error)
+    if len(errors6) != 1:
+        return 25
+
+    # C. Schema validation — multiple errors reported
+    schema2: SettingsSchema = SettingsSchema()
+    schema2.require("a", "text")
+    schema2.require("b", "integer", 1, 10)
+    multi_bad: Settings = parse_settings("x=1\n")
+    errors7: list[str] = schema2.validate(multi_bad)
+    if len(errors7) != 2:
+        return 26
+
+    # D. Environment variable overlay
+    env: dict[str, str] = {"APP_DATABASE_HOST": "envhost", "APP_DATABASE_PORT": "3306", "OTHER_VAR": "ignored"}
+    env_cfg: Settings = parse_settings_env("APP", env)
+    if env_cfg.error_line != 0:
+        return 27
+    if env_cfg.text("database.host", "") != "envhost":
+        return 28
+    if env_cfg.text("database.port", "") != "3306":
+        return 29
+    # OTHER_VAR must not appear (wrong prefix)
+    if env_cfg.text("other.var", "absent") != "absent":
+        return 30
+
+    # D. Env overlay merges with file settings
+    file_cfg: Settings = parse_settings("server.timeout=30\ndatabase.host=filehost\n")
+    env2: dict[str, str] = {"APP_DATABASE_HOST": "envhost2"}
+    env_cfg2: Settings = parse_settings_env("APP", env2)
+    merged2: Settings = merge_settings(file_cfg, env_cfg2)
+    if merged2.text("database.host", "") != "envhost2":
+        return 31
+    if merged2.text("server.timeout", "") != "30":
+        return 32
+
+    # D. Single-segment env var maps to a plain key
+    single: dict[str, str] = {"APP_NAME": "myapp"}
+    single_cfg: Settings = parse_settings_env("APP", single)
+    if single_cfg.text("name", "") != "myapp":
+        return 33
+
+    print("Nested settings tests passed")
+    return 0
+
+
+sys.exit(main())

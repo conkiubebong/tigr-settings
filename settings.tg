@@ -5,10 +5,14 @@ class Settings:
     """Parsed assignments and the 1-based first error line, or zero."""
 
     values: dict[str, str]
+    list_keys: list[str]
+    list_items: list[str]
     error_line: int
 
     def __init__(self) -> None:
         self.values = {}
+        self.list_keys = []
+        self.list_items = []
         self.error_line = 0
 
     def text(self, key: str, fallback: str) -> str:
@@ -57,6 +61,38 @@ class Settings:
             return fallback
         return value
 
+    def section(self, prefix: str) -> Settings:
+        """Return a new Settings containing only keys under prefix, with the prefix stripped.
+
+        For example, after parsing 'database.host=localhost', section('database') returns
+        a Settings where text('host', '') == 'localhost'.
+        """
+        result: Settings = Settings()
+        if self.error_line != 0:
+            result.error_line = self.error_line
+            return result
+        prefix_dot: str = prefix + "."
+        prefix_len: int = len(prefix_dot)
+        for key in self.values:
+            if key.startswith(prefix_dot):
+                result.values[key[prefix_len:]] = self.values[key]
+        for i in range(len(self.list_keys)):
+            k: str = self.list_keys[i]
+            if k.startswith(prefix_dot):
+                result.list_keys.append(k[prefix_len:])
+                result.list_items.append(self.list_items[i])
+        return result
+
+    def get_list(self, key: str) -> list[str]:
+        """Return the list of values for a KEY[] array key, or an empty list."""
+        if self.error_line != 0:
+            return []
+        result: list[str] = []
+        for i in range(len(self.list_keys)):
+            if self.list_keys[i] == key:
+                result.append(self.list_items[i])
+        return result
+
 
 def _valid_key(key: str) -> bool:
     if key == "":
@@ -67,8 +103,21 @@ def _valid_key(key: str) -> bool:
     return True
 
 
+def _list_has_key(keys: list[str], key: str) -> bool:
+    for i in range(len(keys)):
+        if keys[i] == key:
+            return True
+    return False
+
+
 def parse_settings(source: str) -> Settings:
-    """Parse KEY=VALUE assignments, blank lines and whole-line # comments."""
+    """Parse KEY=VALUE assignments, blank lines and whole-line # comments.
+
+    Supports KEY[]=VALUE for appending to a named list (accessible via get_list).
+    Keys may contain ASCII letters, digits, underscore, dot and hyphen.
+    Dot-separated keys like 'database.host' are stored verbatim and accessible
+    via text() or via section().
+    """
     result: Settings = Settings()
     lines: list[str] = source.split("\n")
     for index in range(len(lines)):
@@ -79,16 +128,30 @@ def parse_settings(source: str) -> Settings:
         if separator < 1:
             result.error_line = index + 1
             return result
-        key: str = line[0:separator].strip()
-        if not _valid_key(key) or key in result.values:
+        raw_key: str = line[0:separator].strip()
+        value: str = line[separator + 1:].strip()
+        if raw_key.endswith("[]"):
+            base_key: str = raw_key[0:len(raw_key) - 2].strip()
+            if not _valid_key(base_key) or base_key in result.values:
+                result.error_line = index + 1
+                return result
+            result.list_keys.append(base_key)
+            result.list_items.append(value)
+            continue
+        key: str = raw_key
+        if not _valid_key(key) or key in result.values or _list_has_key(result.list_keys, key):
             result.error_line = index + 1
             return result
-        result.values[key] = line[separator + 1:].strip()
+        result.values[key] = value
     return result
 
 
 def merge_settings(base: Settings, overlay: Settings) -> Settings:
-    """Return a new settings object where valid overlay keys replace base keys."""
+    """Return a new settings object where valid overlay keys replace base keys.
+
+    For list keys (KEY[]), the overlay's list entirely replaces the base list
+    for the same key name.
+    """
     result: Settings = Settings()
     if base.error_line != 0:
         result.error_line = base.error_line
@@ -100,6 +163,16 @@ def merge_settings(base: Settings, overlay: Settings) -> Settings:
         result.values[key] = base.values[key]
     for key in overlay.values:
         result.values[key] = overlay.values[key]
+    # Copy base list entries that are not overridden by the overlay
+    for i in range(len(base.list_keys)):
+        base_key: str = base.list_keys[i]
+        if not _list_has_key(overlay.list_keys, base_key):
+            result.list_keys.append(base.list_keys[i])
+            result.list_items.append(base.list_items[i])
+    # Copy all overlay list entries
+    for i in range(len(overlay.list_keys)):
+        result.list_keys.append(overlay.list_keys[i])
+        result.list_items.append(overlay.list_items[i])
     return result
 
 
@@ -112,6 +185,31 @@ def parse_settings_layers(sources: list[str]) -> Settings:
             result.error_line = layer.error_line
             return result
         result = merge_settings(result, layer)
+    return result
+
+
+def parse_settings_env(prefix: str, env: dict[str, str]) -> Settings:
+    """Build Settings from env vars with the given prefix, e.g. prefix 'APP' maps
+    APP_DATABASE_HOST to database.host (underscore becomes dot, letters lowercased).
+    The prefix comparison is case-sensitive. The caller supplies the env dict."""
+    result: Settings = Settings()
+    prefix_sep: str = prefix + "_"
+    prefix_len: int = len(prefix_sep)
+    for key in env:
+        if len(key) > prefix_len and key[0:prefix_len] == prefix_sep:
+            rest: str = key[prefix_len:]
+            settings_key: str = ""
+            for char in rest:
+                if char == "_":
+                    settings_key = settings_key + "."
+                else:
+                    code: int = ord(char)
+                    if code >= 65 and code <= 90:
+                        settings_key = settings_key + chr(code + 32)
+                    else:
+                        settings_key = settings_key + char
+            if _valid_key(settings_key):
+                result.values[settings_key] = env[key]
     return result
 
 
@@ -149,3 +247,83 @@ def validate_integer(settings: Settings, key: str, minimum: int, maximum: int) -
     fallback: int = minimum - 1
     value: int = settings.integer(key, fallback, minimum, maximum)
     return value >= minimum and value <= maximum
+
+
+class SettingsSchemaField:
+    """A single field rule used by SettingsSchema."""
+
+    key: str
+    field_type: str
+    required: bool
+    default: str
+    min_value: int
+    max_value: int
+
+    def __init__(self) -> None:
+        self.key = ""
+        self.field_type = ""
+        self.required = True
+        self.default = ""
+        self.min_value = -9223372036854775807
+        self.max_value = 9223372036854775807
+
+
+class SettingsSchema:
+    """Declarative schema for validating Settings keys and types.
+
+    Supported field types: 'text', 'boolean', 'integer'.
+    For integer fields, min_value and max_value are inclusive bounds.
+    Use -9223372036854775807 to 9223372036854775807 (the full signed 64-bit range
+    minus one on the low end, as required by validate_integer) for unbounded integers.
+    """
+
+    fields: list[SettingsSchemaField]
+
+    def __init__(self) -> None:
+        self.fields = []
+
+    def require(self, key: str, field_type: str, min_value: int = -9223372036854775807, max_value: int = 9223372036854775807) -> None:
+        """Declare a required field. For integer type, min_value and max_value are inclusive bounds."""
+        field: SettingsSchemaField = SettingsSchemaField()
+        field.key = key
+        field.field_type = field_type
+        field.required = True
+        field.default = ""
+        field.min_value = min_value
+        field.max_value = max_value
+        self.fields.append(field)
+
+    def optional(self, key: str, field_type: str, default: str = "", min_value: int = -9223372036854775807, max_value: int = 9223372036854775807) -> None:
+        """Declare an optional field. When absent, no error is raised. default is informational only."""
+        field: SettingsSchemaField = SettingsSchemaField()
+        field.key = key
+        field.field_type = field_type
+        field.required = False
+        field.default = default
+        field.min_value = min_value
+        field.max_value = max_value
+        self.fields.append(field)
+
+    def validate(self, settings: Settings) -> list[str]:
+        """Validate settings against the schema. Returns a list of error strings (empty on success)."""
+        errors: list[str] = []
+        if settings.error_line != 0:
+            errors.append("parse error on line " + str(settings.error_line))
+            return errors
+        for field in self.fields:
+            present: bool = field.key in settings.values
+            if field.required and not present:
+                errors.append("missing required key: " + field.key)
+                continue
+            if not present:
+                continue
+            if field.field_type == "integer":
+                if not validate_integer(settings, field.key, field.min_value, field.max_value):
+                    errors.append("invalid integer for key: " + field.key)
+            elif field.field_type == "boolean":
+                if not validate_boolean(settings, field.key):
+                    errors.append("invalid boolean for key: " + field.key)
+            elif field.field_type == "text" and field.required:
+                if not validate_text(settings, field.key):
+                    errors.append("empty value for required text key: " + field.key)
+        return errors
