@@ -1,0 +1,151 @@
+"""Typed settings for line-oriented local application configuration."""
+
+
+class Settings:
+    """Parsed assignments and the 1-based first error line, or zero."""
+
+    values: dict[str, str]
+    error_line: int
+
+    def __init__(self) -> None:
+        self.values = {}
+        self.error_line = 0
+
+    def text(self, key: str, fallback: str) -> str:
+        """Return the configured string or the fallback."""
+        if self.error_line == 0 and key in self.values:
+            return self.values[key]
+        return fallback
+
+    def required(self, key: str) -> bool:
+        """Return true when a parsed key exists and has a non-empty value."""
+        return self.error_line == 0 and key in self.values and self.values[key] != ""
+
+    def boolean(self, key: str, fallback: bool) -> bool:
+        """Read true/false and return the fallback for other values."""
+        value: str = self.text(key, "")
+        if value == "true":
+            return True
+        if value == "false":
+            return False
+        return fallback
+
+    def integer(self, key: str, fallback: int, minimum: int, maximum: int) -> int:
+        """Read a signed decimal integer within the supplied inclusive bounds."""
+        text: str = self.text(key, "")
+        if len(text) == 0:
+            return fallback
+        negative: bool = text[0] == "-"
+        start: int = 0
+        last_digit: int = 7
+        if negative:
+            start = 1
+            last_digit = 8
+        if start == len(text):
+            return fallback
+        value: int = 0
+        for index in range(start, len(text)):
+            digit: int = ord(text[index]) - 48
+            if digit < 0 or digit > 9 or value < -922337203685477580:
+                return fallback
+            if value == -922337203685477580 and digit > last_digit:
+                return fallback
+            value = value * 10 - digit
+        if not negative:
+            value = -value
+        if value < minimum or value > maximum:
+            return fallback
+        return value
+
+
+def _valid_key(key: str) -> bool:
+    if key == "":
+        return False
+    for char in key:
+        if char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-":
+            return False
+    return True
+
+
+def parse_settings(source: str) -> Settings:
+    """Parse KEY=VALUE assignments, blank lines and whole-line # comments."""
+    result: Settings = Settings()
+    lines: list[str] = source.split("\n")
+    for index in range(len(lines)):
+        line: str = lines[index].strip()
+        if line == "" or line.startswith("#"):
+            continue
+        separator: int = line.find("=")
+        if separator < 1:
+            result.error_line = index + 1
+            return result
+        key: str = line[0:separator].strip()
+        if not _valid_key(key) or key in result.values:
+            result.error_line = index + 1
+            return result
+        result.values[key] = line[separator + 1:].strip()
+    return result
+
+
+def merge_settings(base: Settings, overlay: Settings) -> Settings:
+    """Return a new settings object where valid overlay keys replace base keys."""
+    result: Settings = Settings()
+    if base.error_line != 0:
+        result.error_line = base.error_line
+        return result
+    if overlay.error_line != 0:
+        result.error_line = overlay.error_line
+        return result
+    for key in base.values:
+        result.values[key] = base.values[key]
+    for key in overlay.values:
+        result.values[key] = overlay.values[key]
+    return result
+
+
+def parse_settings_layers(sources: list[str]) -> Settings:
+    """Parse layers from low to high precedence and merge them deterministically."""
+    result: Settings = Settings()
+    for source in sources:
+        layer: Settings = parse_settings(source)
+        if layer.error_line != 0:
+            result.error_line = layer.error_line
+            return result
+        result = merge_settings(result, layer)
+    return result
+
+
+def validate_required(settings: Settings, keys: list[str]) -> int:
+    """Return the 1-based missing-key position, or zero when all are present."""
+    if settings.error_line != 0:
+        return -1
+    for index in range(len(keys)):
+        if not settings.required(keys[index]):
+            return index + 1
+    return 0
+
+
+def validate_text(settings: Settings, key: str, allow_empty: bool = False) -> bool:
+    """Validate that a key exists and, by default, is not empty."""
+    if settings.error_line != 0 or key not in settings.values:
+        return False
+    if not allow_empty and settings.values[key] == "":
+        return False
+    return True
+
+
+def validate_boolean(settings: Settings, key: str) -> bool:
+    """Validate that a key contains exactly the lowercase boolean literals."""
+    if settings.error_line != 0 or key not in settings.values:
+        return False
+    value: str = settings.values[key]
+    return value == "true" or value == "false"
+
+
+def validate_integer(settings: Settings, key: str, minimum: int, maximum: int) -> bool:
+    """Validate a signed decimal integer against inclusive bounds."""
+    if settings.error_line != 0 or key not in settings.values:
+        return False
+    fallback: int = minimum - 1
+    value: int = settings.integer(key, fallback, minimum, maximum)
+    return value >= minimum and value <= maximum

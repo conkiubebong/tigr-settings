@@ -1,0 +1,48 @@
+import sys
+from settings import Settings, parse_settings, parse_settings_layers, validate_required, validate_text, validate_boolean, validate_integer
+
+
+def main() -> int:
+    source: str = "# test\r\nrows = 42\r\nnegative=-7\nname = a=b\nenabled=true\ndisabled=false\nempty=\n"
+    config: Settings = parse_settings(source)
+    if config.error_line != 0 or config.text("name", "") != "a=b" or config.text("empty", "fallback") != "":
+        return 1
+    if config.integer("rows", 0, 1, 100) != 42 or config.integer("negative", 0, -8, 8) != -7:
+        return 2
+    if config.integer("rows", 7, 1, 10) != 7 or not config.boolean("enabled", False) or config.boolean("disabled", True):
+        return 3
+    values: Settings = parse_settings("max=9223372036854775807\nmin=-9223372036854775808\nlarge=9223372036854775808\nlow=-9223372036854775809\ninvalid=3.5\n")
+    lowest: int = -9223372036854775807 - 1
+    highest: int = 9223372036854775807
+    if values.integer("min", 0, lowest, highest) != lowest or values.integer("max", 0, lowest, highest) != highest:
+        return 4
+    if values.integer("large", 9, lowest, highest) != 9 or values.integer("low", 9, lowest, highest) != 9:
+        return 5
+    if values.integer("invalid", 3, 0, 10) != 3:
+        return 6
+    duplicate: Settings = parse_settings("rows=5\nrows=7\n")
+    if duplicate.error_line != 2 or duplicate.integer("rows", 1, 0, 10) != 1:
+        return 7
+    broken: Settings = parse_settings("# comment\ninvalid key=on\n")
+    if broken.error_line != 2:
+        return 8
+    layered: Settings = parse_settings_layers(["rows=10\nname=base\n", "rows=20\nenabled=true\n"])
+    if layered.integer("rows", 0, 1, 100) != 20 or layered.text("name", "") != "base" or not layered.boolean("enabled", False):
+        return 9
+    required_ok: list[str] = ["name", "enabled"]
+    required_missing: list[str] = ["missing", "name"]
+    if validate_required(layered, required_ok) != 0 or validate_required(layered, required_missing) != 1:
+        return 10
+    if layered.required("empty") or not config.required("name"):
+        return 11
+    if not validate_text(config, "name") or validate_text(config, "empty"):
+        return 12
+    if not validate_boolean(config, "enabled") or validate_boolean(config, "name"):
+        return 13
+    if not validate_integer(config, "rows", 1, 100) or validate_integer(config, "negative", 0, 100):
+        return 14
+    print("Settings validation passed")
+    return 0
+
+
+sys.exit(main())
