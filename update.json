@@ -1,20 +1,25 @@
 {
   "name": "tigr-settings",
   "description": "Parse and validate typed application settings in pure Tigr.",
-  "imports": [
-    "settings"
-  ],
-  "verified_targets": [
-    "windows-x64",
-    "linux-x64"
-  ],
-  "latest": "v0.1.7",
+  "latest": "v0.1.8",
   "versions": {
     "v0.1.7": {
       "url": "https://github.com/conkiubebong/tigr-settings/releases/download/v0.1.7/tigr-settings-v0.1.7.zip",
       "sha256": "7f52d2e5aecb4526812f1a499bb7c872791472b94972aa355e678ac2f8dcce52",
       "date": "2026-12-11",
       "dependencies": {}
+    },
+    "v0.1.8": {
+      "url": "https://github.com/conkiubebong/tigr-settings/releases/download/v0.1.8/tigr-settings-v0.1.8.zip",
+      "sha256": "12bd9e801424bf5ad157877af2e6b5cfcaa08e074f352f6994fe9996312c54fa",
+      "date": "2026-12-12",
+      "dependencies": {}
     }
-  }
+  },
+  "imports": [
+    "settings"
+  ],
+  "verified_targets": [
+    "windows-x64"
+  ]
 }
